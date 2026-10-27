@@ -1,0 +1,16 @@
+
+Linker-selected layout inside the STM32 SRAM
+0x20000000  ┌──────────────────────────┐
+            │ Application RAM region   │
+            │ .data, .bss, heap, stack │
+            │ Chosen size: 768 KiB     │
+0x200C0000  ├──────────────────────────┤
+            │ RGB565 framebuffer       │
+            │ Size: 768,000 bytes      │
+0x2017B800  ├──────────────────────────┤
+            │ Currently unused SRAM    │
+            │                          │
+0x202F0000  └──────────────────────────┘
+
+
+The framebuffer used by LCD instance 0 and LTDC layer 0 starts at 0x200C0000.

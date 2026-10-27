@@ -1,0 +1,5 @@
+# Local planning and bring-up notes
+/notes/
+
+# Local firmware build output
+/firmware/ltdc-bringup/build/
