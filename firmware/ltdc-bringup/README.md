@@ -1,7 +1,7 @@
 # STM32 LTDC bring-up
 
-This firmware displays a static 800x480 RGB565 test pattern on the
-STM32U5G9J-DK2 LCD.
+This firmware animates a square on the STM32U5G9J-DK2 LCD using two 800x480
+RGB565 framebuffers and tear-free LTDC page flips during vertical blanking.
 
 ## Setup
 

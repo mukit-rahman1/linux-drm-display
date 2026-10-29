@@ -3,11 +3,14 @@
 
 #include "stm32u5xx_hal.h"
 
-/* The linker script reserves exactly 750 KiB here for one RGB565 frame. */
-#define LCD_LAYER_0_ADDRESS 0x200C0000U
+/* LTDC layer 0 alternates between these two RGB565 framebuffer pages. */
+#define LCD_FRONT_BUFFER_ADDRESS 0x200C0000U
+#define LCD_BACK_BUFFER_ADDRESS  0x201A0000U
 
-/* Unused in the single-buffer milestone, but required by the BSP interface. */
-#define LCD_LAYER_1_ADDRESS 0x20200000U
+/* The ST LCD BSP expects this name for layer 0's initial address. */
+#define LCD_LAYER_0_ADDRESS LCD_FRONT_BUFFER_ADDRESS
+
+// NOTE: The back framebuffer is also used by LTDC layer 0.
 
 #define USE_COM_LOG         0U
 #define USE_BSP_COM_FEATURE 0U

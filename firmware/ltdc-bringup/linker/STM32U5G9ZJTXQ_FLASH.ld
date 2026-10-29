@@ -8,7 +8,7 @@
 ** @brief       : Linker script for STM32U5G9ZJTxQ Device from STM32U5 series
 **                      4096Kbytes FLASH
 **                      3008Kbytes RAM (first 768K used for application data,
-**                      next 750K reserved for the RGB565 framebuffer)
+**                      two 750K regions reserved for RGB565 framebuffers)
 **
 **                Set heap size, stack size and stack location according
 **                to application requirements.
@@ -45,9 +45,10 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 /* Memories definition */
 MEMORY
 {
-  RAM         (xrw) : ORIGIN = 0x20000000, LENGTH = 768K
-  FRAMEBUFFER (xrw) : ORIGIN = 0x200C0000, LENGTH = 750K
-  FLASH       (rx)  : ORIGIN = 0x08000000, LENGTH = 4096K
+  RAM               (xrw) : ORIGIN = 0x20000000, LENGTH = 768K
+  FRAMEBUFFER_FRONT (xrw) : ORIGIN = 0x200C0000, LENGTH = 750K
+  FRAMEBUFFER_BACK  (xrw) : ORIGIN = 0x201A0000, LENGTH = 750K
+  FLASH             (rx)  : ORIGIN = 0x08000000, LENGTH = 4096K
 }
 
 /* Sections */
@@ -177,19 +178,30 @@ SECTIONS
     . = ALIGN(8);
   } >RAM
 
-  /* LTDC scans this exact 800 x 480 x 2-byte RGB565 buffer. It is NOLOAD
-     because firmware paints every pixel before enabling the LCD. */
-  .framebuffer (NOLOAD) :
+  /* LTDC initially scans the front buffer. Both sections are NOLOAD because
+     firmware paints every pixel before displaying either buffer. */
+  .framebuffer_front (NOLOAD) :
   {
     . = ALIGN(32);
-    __framebuffer_start__ = .;
-    KEEP(*(.framebuffer))
+    __framebuffer_front_start__ = .;
+    KEEP(*(.framebuffer_front))
     . = ALIGN(32);
-    __framebuffer_end__ = .;
-  } >FRAMEBUFFER
+    __framebuffer_front_end__ = .;
+  } >FRAMEBUFFER_FRONT
 
-  ASSERT(SIZEOF(.framebuffer) == 768000,
-         "The framebuffer must be exactly 800x480 RGB565 (768000 bytes)")
+  .framebuffer_back (NOLOAD) :
+  {
+    . = ALIGN(32);
+    __framebuffer_back_start__ = .;
+    KEEP(*(.framebuffer_back))
+    . = ALIGN(32);
+    __framebuffer_back_end__ = .;
+  } >FRAMEBUFFER_BACK
+
+  ASSERT(SIZEOF(.framebuffer_front) == 768000,
+         "The front framebuffer must be 800x480 RGB565 (768000 bytes)")
+  ASSERT(SIZEOF(.framebuffer_back) == 768000,
+         "The back framebuffer must be 800x480 RGB565 (768000 bytes)")
 
   /* Remove information from the compiler libraries */
   /DISCARD/ :

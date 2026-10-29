@@ -5,12 +5,19 @@ Linker-selected layout inside the STM32 SRAM
             │ .data, .bss, heap, stack │
             │ Chosen size: 768 KiB     │
 0x200C0000  ├──────────────────────────┤
-            │ RGB565 framebuffer       │
+            │ RGB565 front framebuffer │
             │ Size: 768,000 bytes      │
 0x2017B800  ├──────────────────────────┤
-            │ Currently unused SRAM    │
-            │                          │
+            │ Unused end of SRAM3      │
+0x201A0000  ├──────────────────────────┤
+            │ RGB565 back framebuffer  │
+            │ Size: 768,000 bytes      │
+0x2025B800  ├──────────────────────────┤
+            │ Unused end of SRAM5      │
+0x20270000  ├──────────────────────────┤
+            │ Unused SRAM6             │
 0x202F0000  └──────────────────────────┘
 
 
-The framebuffer used by LCD instance 0 and LTDC layer 0 starts at 0x200C0000.
+LTDC layer 0 starts on the front framebuffer at 0x200C0000. During animation,
+vertical-blank reloads switch it between the front and back framebuffer addresses.
