@@ -26,7 +26,7 @@ MAIN LOOP:
   Repeat to animate a moving square without tearing
 
 See docs/memory_layout.txt for the program's SRAM layout
-See docs/page-flip-call-stack.txt for the page-flip flow
+See docs/page-flip-sequence.txt for the page-flip flow
  */
 
 #define DISPLAY_WIDTH       800U

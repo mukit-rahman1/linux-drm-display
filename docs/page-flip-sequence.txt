@@ -1,0 +1,89 @@
+This is the complete page-flip sequence, not one continuous call stack.
+It includes normal CPU code, LTDC hardware activity, and interrupt code.
+
+CPU / SOFTWARE                              LTDC / HARDWARE
+(Cortex-M33)                                (+ NVIC interrupt logic)
+      |                                             |
+      |                                  LTDC continuously scans
+      |                                  front buffer A and drives LCD
+      |                                             |
+      v                                             |
+Render next frame into back buffer B                |
+      |                                             |
+      v                                             |
+queue_page_flip()                                   |
+      |                                             |
+      +-- __DMB()                                   |
+      |                                             |
+      +-- HAL_LTDC_SetAddress_NoReload(B) ---------->
+      |                                  Pending address = B
+      |                                  Active address = A
+      |                                  SRCR is not written yet
+      |                                             |
+      +-- page_flip_pending = 1                     |
+      |                                             |
+      +-- HAL_LTDC_Reload(VERTICAL_BLANKING) ------->
+      |                                  Enable reload interrupt
+      |                                  IER.RRIE = 1
+      |                                  Request vblank reload
+      |                                  SRCR.VBR = 1
+      |                                             |
+      |                                  LTDC keeps scanning A
+      |                                             |
+      v                                             |
+while (page_flip_pending != 0)                      |
+{                                                   |
+    __WFI();                                        |
+}                                                   |
+      |                                             |
+CPU sleeps instead of busy-waiting       LTDC keeps operating
+      |                                             |
+      |                                  LTDC reaches vblank
+      |                                             |
+      |                                  Apply pending configuration
+      |                                  Active address = B
+      |                                  Next frame scans B
+      |                                             |
+      |                                  Set reload-complete flag
+      |                                  ISR.RRIF = 1
+      |                                             |
+      |                                  Send interrupt request to NVIC
+      |                                             |
+      <---------------- IRQ ------------------------+
+      |
+      v
+CPU wakes and enters the interrupt handler
+      |
+      v
+LTDC_IRQHandler()
+      |
+      v
+HAL_LTDC_IRQHandler()
+      |
+      +-- Check RRIF and RRIE
+      +-- Disable reload interrupt
+      +-- Clear RRIF
+      |
+      v
+HAL_LTDC_ReloadEventCallback()
+      |
+      +-- front_buffer = B
+      +-- back_buffer = A
+      +-- page_flip_pending = 0
+      |
+      v
+Return from interrupt
+      |
+      v
+Resume main after __WFI()
+      |
+      +-- Check page_flip_pending again
+      +-- Flag is 0, so leave the while loop
+      |
+      v
+Render next frame into back buffer A       LTDC scans front buffer B
+      |                                             |
+      +---------------- Repeat ---------------------+
+
+Note: SysTick can also wake __WFI(). If the page flip is not complete,
+page_flip_pending is still 1, so the loop waits again.
