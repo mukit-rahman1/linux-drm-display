@@ -1,6 +1,7 @@
 PROJECT := ltdc-bringup
 
 PROJECT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+REPO_ROOT := $(abspath $(PROJECT_DIR)/../..)
 WORKSPACE_DIR := $(abspath $(PROJECT_DIR)/../../..)
 CUBE_U5_ROOT ?= $(WORKSPACE_DIR)/STM32CubeU5
 BSP_ROOT ?= $(CUBE_U5_ROOT)/Drivers/BSP/STM32U5G9J-DK2
@@ -19,10 +20,21 @@ BUILD_DIR := $(PROJECT_DIR)/build
 HAL_DIR := $(CUBE_U5_ROOT)/Drivers/STM32U5xx_HAL_Driver
 CMSIS_DIR := $(CUBE_U5_ROOT)/Drivers/CMSIS
 DEVICE_DIR := $(CMSIS_DIR)/Device/ST/STM32U5xx
+USBX_DIR := $(CUBE_U5_ROOT)/Middlewares/ST/usbx
+USBX_CORE_DIR := $(USBX_DIR)/common/core
+USBX_DCD_DIR := $(USBX_DIR)/common/usbx_stm32_device_controllers
+
+USBX_SOURCES := \
+  $(wildcard $(USBX_CORE_DIR)/src/ux_device_*.c) \
+  $(wildcard $(USBX_CORE_DIR)/src/ux_system_*.c) \
+  $(wildcard $(USBX_CORE_DIR)/src/ux_utility_*.c) \
+  $(wildcard $(USBX_DCD_DIR)/*.c)
 
 C_SOURCES := \
   $(PROJECT_DIR)/src/main.c \
   $(PROJECT_DIR)/src/stm32u5xx_it.c \
+  $(PROJECT_DIR)/src/usb_display.c \
+  $(PROJECT_DIR)/src/ux_interrupt.c \
   $(BSP_ROOT)/stm32u5g9j_discovery_lcd.c \
   $(DEVICE_DIR)/Source/Templates/system_stm32u5xx.c \
   $(HAL_DIR)/Src/stm32u5xx_hal.c \
@@ -38,10 +50,14 @@ C_SOURCES := \
   $(HAL_DIR)/Src/stm32u5xx_hal_ltdc_ex.c \
   $(HAL_DIR)/Src/stm32u5xx_hal_pwr.c \
   $(HAL_DIR)/Src/stm32u5xx_hal_pwr_ex.c \
+  $(HAL_DIR)/Src/stm32u5xx_hal_pcd.c \
+  $(HAL_DIR)/Src/stm32u5xx_hal_pcd_ex.c \
   $(HAL_DIR)/Src/stm32u5xx_hal_rcc.c \
   $(HAL_DIR)/Src/stm32u5xx_hal_rcc_ex.c \
   $(HAL_DIR)/Src/stm32u5xx_hal_tim.c \
-  $(HAL_DIR)/Src/stm32u5xx_hal_tim_ex.c
+  $(HAL_DIR)/Src/stm32u5xx_hal_tim_ex.c \
+  $(HAL_DIR)/Src/stm32u5xx_ll_usb.c \
+  $(USBX_SOURCES)
 
 ASM_SOURCES := $(DEVICE_DIR)/Source/Templates/gcc/startup_stm32u5g9xx.s
 
@@ -51,13 +67,17 @@ INCLUDES := \
   -I$(CUBE_U5_ROOT)/Drivers/BSP/STM32U5G9J-DK2 \
   -I$(CUBE_U5_ROOT)/Drivers/BSP/Components/Common \
   -I$(CUBE_U5_ROOT)/Drivers/BSP/Components/rk050hr18 \
+  -I$(REPO_ROOT)/protocol \
   -I$(HAL_DIR)/Inc \
   -I$(HAL_DIR)/Inc/Legacy \
   -I$(CMSIS_DIR)/Include \
-  -I$(DEVICE_DIR)/Include
+  -I$(DEVICE_DIR)/Include \
+  -I$(USBX_CORE_DIR)/inc \
+  -I$(USBX_DIR)/ports/generic/inc \
+  -I$(USBX_DCD_DIR)
 
 CPU_FLAGS := -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb
-DEFINES := -DUSE_HAL_DRIVER -DSTM32U5G9xx
+DEFINES := -DUSE_HAL_DRIVER -DSTM32U5G9xx -DUX_INCLUDE_USER_DEFINE_FILE
 CFLAGS := $(CPU_FLAGS) $(DEFINES) $(INCLUDES) -std=gnu11 -O0 -g3 \
   -ffunction-sections -fdata-sections -Wall -Wextra -MMD -MP
 ASFLAGS := $(CPU_FLAGS) $(DEFINES) -x assembler-with-cpp -g3 -MMD -MP

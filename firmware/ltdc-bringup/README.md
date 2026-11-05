@@ -1,7 +1,24 @@
 # STM32 LTDC bring-up
 
-This firmware animates a square on the STM32U5G9J-DK2 LCD using two 800x480
-RGB565 framebuffers and tear-free LTDC page flips during vertical blanking.
+This firmware drives the STM32U5G9J-DK2 LCD with two 800x480 RGB565
+framebuffers. A computer can send commands and complete frames over USB:
+
+- fill the screen with one color
+- draw a colored rectangle
+- replace the complete 800x480 RGB565 frame
+
+Each completed change is shown with a tear-free LTDC page flip during vertical
+blanking.
+
+The USB-to-display path is:
+
+```text
+Computer/libusb <-> USB cable <-> OTG_HS <-> HAL PCD <-> USBX <-> usb_display.c <-> main.c <-> framebuffer/LTDC <-> LCD
+```
+
+See the [USB wire overview](../../docs/usb-wire-overview.md) for the descriptor
+and packet layouts. See [USBX support files](../../docs/usbx-support-files.md)
+for the small configuration and interrupt-adapter files used by USBX.
 
 ## Setup
 
@@ -44,6 +61,23 @@ make flash
 `make` only builds the firmware. `make flash` builds it if needed and then
 programs the board. Connect the board through its CN8 ST-LINK USB-C port before
 flashing.
+
+## Try the USB commands
+
+Keep CN8 connected for board power and debugging. Connect a second cable from
+the computer to CN2, the user USB-C port. Then build and run the small sender:
+
+```sh
+cd ../../host/usb-command
+make
+./usb-display-control color 0 40 120
+./usb-display-control rect 100 80 240 120 255 80 20
+./usb-display-control animate 180
+```
+
+The first command fills the display. The second draws a rectangle on the
+current image. The third repeatedly sends complete 768,000-byte frames. See
+`docs/usb-command-protocol.md` for the packet layout.
 
 ## If STM32CubeU5 is somewhere else
 

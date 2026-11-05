@@ -3,3 +3,7 @@
 
 # Local firmware build output
 /firmware/ltdc-bringup/build/
+
+# Local host-tool build output
+/host/usb-command/usb-display-control
+/host/usb-command/usb-display-control.dSYM/

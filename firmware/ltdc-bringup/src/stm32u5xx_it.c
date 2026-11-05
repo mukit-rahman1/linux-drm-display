@@ -1,5 +1,6 @@
 #include "stm32u5xx_hal.h"
 #include "stm32u5g9j_discovery_lcd.h"
+#include "usb_display.h"
 
 void NMI_Handler(void)
 {
@@ -60,4 +61,10 @@ void LTDC_IRQHandler(void)
 void LTDC_ER_IRQHandler(void)
 {
   HAL_LTDC_IRQHandler(&hlcd_ltdc);
+}
+
+/* USB-C device-port events are forwarded to the HAL PCD driver. */
+void OTG_HS_IRQHandler(void)
+{
+  usb_display_irq_handler();
 }

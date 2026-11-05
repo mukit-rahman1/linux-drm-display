@@ -3,6 +3,8 @@
 
 #include "stm32u5xx_hal.h"
 #include "stm32u5g9j_discovery_lcd.h"
+#include "display_protocol.h"
+#include "usb_display.h"
 
 /*
 Setup
@@ -16,14 +18,15 @@ Draw the first frame into the front buffer
 Initialize the LCD and LTDC in RGB565 mode
 Point LTDC layer 0 at the front buffer
 Enable LTDC reload-complete and error interrupts
+Initialize the USB-C device port and vendor-specific bulk endpoints
 
 MAIN LOOP:
-  Move the square left or right by changing only its X coordinate
-  Draw the next frame into the back buffer
-  Ask LTDC to switch framebuffer addresses during vertical blanking
+  Poll the bare-metal USBX state machines
+  Receive SET_SCREEN_COLOR, DRAW_RECTANGLE, or FRAME_RGB565 commands from the USB bulk OUT endpoint (paints in background and such)
+  Draw the requested change into the back buffer
+  Switch framebuffers during vertical blanking
     swapping done in HAL_LTDC_ReloadEventCallback())
-  Do not draw another frame till LTDC stopped scaning the old front buffer
-  Repeat to animate a moving square without tearing
+  Return a status response through the USB bulk IN endpoint
 
 See docs/memory_layout.txt for the program's SRAM layout
 See docs/page-flip-sequence.txt for the page-flip flow
@@ -34,8 +37,6 @@ See docs/page-flip-sequence.txt for the page-flip flow
 #define FRAMEBUFFER_PIXELS  (DISPLAY_WIDTH * DISPLAY_HEIGHT)
 #define FRAMEBUFFER_BYTES   (FRAMEBUFFER_PIXELS * sizeof(uint16_t))
 #define SQUARE_SIZE         72U
-#define SQUARE_STEP         6U
-#define SQUARE_MAX_X        (DISPLAY_WIDTH - SQUARE_SIZE)
 #define LTDC_IRQ_PRIORITY   5U
 
 // Convert 24-bit RGB to RGB565
@@ -53,6 +54,12 @@ static uint16_t framebuffer_back[FRAMEBUFFER_PIXELS];
 
 _Static_assert(FRAMEBUFFER_BYTES == 768000U,
                "800x480 RGB565 must use 768000 bytes");
+_Static_assert(DISPLAY_WIDTH == DISPLAY_FRAME_WIDTH,
+               "Firmware and USB protocol widths must match");
+_Static_assert(DISPLAY_HEIGHT == DISPLAY_FRAME_HEIGHT,
+               "Firmware and USB protocol heights must match");
+_Static_assert(FRAMEBUFFER_BYTES == DISPLAY_FRAME_SIZE,
+               "Framebuffer and USB frame sizes must match");
 _Static_assert(sizeof(framebuffer_front) == FRAMEBUFFER_BYTES,
                "Front RGB565 framebuffer must be 768000 bytes");
 _Static_assert(sizeof(framebuffer_back) == FRAMEBUFFER_BYTES,
@@ -67,6 +74,8 @@ static volatile uint32_t ltdc_error_code;
 static void system_clock_config(void);
 static void render_animation_frame(uint16_t *target, uint32_t square_x);
 static void queue_page_flip(void);
+static void wait_for_page_flip(void);
+static uint8_t apply_usb_command(const usb_display_command_t *command);
 static void fill_rect(uint16_t *target, uint32_t x, uint32_t y,
                       uint32_t width, uint32_t height, uint16_t color);
 static void put_pixel(uint16_t *target, uint32_t x, uint32_t y,
@@ -107,9 +116,7 @@ int main(void)
   }
 
   /* LTDC will display this complete first frame as soon as it starts. */
-  uint32_t square_x = 0U;
-  uint32_t moving_right = 1U;
-  render_animation_frame(framebuffer_front, square_x);
+  render_animation_frame(framebuffer_front, 0U);
 
   if (BSP_LCD_InitEx(0U, LCD_ORIENTATION_LANDSCAPE,
                      LCD_PIXEL_FORMAT_RGB565,
@@ -142,55 +149,48 @@ int main(void)
   HAL_NVIC_ClearPendingIRQ(LTDC_ER_IRQn);
   HAL_NVIC_EnableIRQ(LTDC_ER_IRQn);
 
-  // Simple moving animation
+  if (!usb_display_init())
+  {
+    error_handler();
+  }
+
   while (1)
   {
-    if (moving_right != 0U)
+    usb_display_command_t command;
+
+    /* Run USBX so it can receive new USB data. */
+    usb_display_task();
+
+    /* Take one complete command when it is ready. */
+    if (usb_display_command_take(&command))
     {
-      if (square_x >= (SQUARE_MAX_X - SQUARE_STEP))
+      if (command.command == DISPLAY_COMMAND_FRAME_RGB565)
       {
-        square_x = SQUARE_MAX_X;
-        moving_right = 0U;
+        if (!usb_display_frame_start(back_buffer, FRAMEBUFFER_BYTES))
+        {
+          usb_display_command_complete(DISPLAY_STATUS_BAD_FRAME_LENGTH);
+        }
       }
       else
       {
-        square_x += SQUARE_STEP;
+        usb_display_command_complete(apply_usb_command(&command));
       }
     }
-    else if (square_x <= SQUARE_STEP)
+
+    if (usb_display_frame_ready())
     {
-      square_x = 0U;
-      moving_right = 1U;
-    }
-    else
-    {
-      square_x -= SQUARE_STEP;
+      queue_page_flip();
+      wait_for_page_flip();
+      usb_display_command_complete(DISPLAY_STATUS_OK);
     }
 
-    /* Only draw into the back buffer. LTDC is still scanning front_buffer.
-       Double buffering takes place here to avoid screen tearing.
-       NOTE: front_buffer and back_buffer swap roles in the reload callback. */
-    render_animation_frame(back_buffer, square_x);
-    queue_page_flip();
-
-    /* The reload callback clears this after the address changes at vblank.
-       SysTick may also wake WFI, so always check the flag again.
-       This prevents the CPU from drawing another frame until the callback
-       confirms that LTDC stopped scanning the old front buffer. */
-    while (page_flip_pending != 0U)
-    {
-      if (ltdc_error_code != 0U)
-      {
-        error_handler();
-      }
-      __WFI();
-    }
-
-    /* Also catch an error if the page flip completed before this loop ran. */
     if (ltdc_error_code != 0U)
     {
       error_handler();
     }
+
+    /* USB, LTDC, or the 1 ms SysTick interrupt will wake the CPU again. */
+    __WFI();
   }
 }
 
@@ -243,7 +243,7 @@ static void render_animation_frame(uint16_t *target, uint32_t square_x)
 
 static void queue_page_flip(void)
 {
-  /* Finish all SRAM writes before telling LTDC about the completed page. */
+  /* Order the framebuffer writes before telling LTDC about the completed page. */
   __DMB();
 
   /* Stage the back-buffer address. It is not active yet. */
@@ -261,6 +261,65 @@ static void queue_page_flip(void)
   {
     error_handler();
   }
+}
+
+static void wait_for_page_flip(void)
+{
+  /* Keep USB enumeration alive while LTDC waits for vertical blanking. */
+  while (page_flip_pending != 0U)
+  {
+    usb_display_task();
+    if (ltdc_error_code != 0U)
+    {
+      error_handler();
+    }
+    __WFI();
+  }
+}
+
+/**
+ * @brief Apply one USB display command and page-flip the completed frame.
+ * @param command Parsed command received from the bulk OUT endpoint.
+ * @return Protocol status returned to the Linux sender.
+ */
+static uint8_t apply_usb_command(const usb_display_command_t *command)
+{
+  const uint16_t color = RGB565(command->red, command->green, command->blue);
+
+  // Fill background cmd
+  if (command->command == DISPLAY_COMMAND_SET_SCREEN_COLOR)
+  {
+    fill_rect(back_buffer, 0U, 0U, DISPLAY_WIDTH, DISPLAY_HEIGHT, color);
+  }
+
+  // Draw rectangle cmd
+  else if (command->command == DISPLAY_COMMAND_DRAW_RECTANGLE)
+  {
+    if ((command->width == 0U) || (command->height == 0U) ||
+        (command->x >= DISPLAY_WIDTH) || (command->y >= DISPLAY_HEIGHT) ||
+        (command->width > (DISPLAY_WIDTH - command->x)) ||
+        (command->height > (DISPLAY_HEIGHT - command->y)))
+    {
+      return DISPLAY_STATUS_BAD_RECTANGLE;
+    }
+
+    /* Preserve the current image, then change only the requested rectangle. */
+    for (uint32_t pixel = 0U; pixel < FRAMEBUFFER_PIXELS; ++pixel)
+    {
+      back_buffer[pixel] = front_buffer[pixel];
+    }
+
+    fill_rect(back_buffer, command->x, command->y,
+              command->width, command->height, color);
+  }
+  else
+  {
+    return DISPLAY_STATUS_UNKNOWN_COMMAND;
+  }
+
+  queue_page_flip();
+  wait_for_page_flip();
+  return DISPLAY_STATUS_OK;
 }
 
 /**
