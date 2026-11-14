@@ -1,7 +1,11 @@
 #ifndef DISPLAY_PROTOCOL_H
 #define DISPLAY_PROTOCOL_H
 
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdint.h>
+#endif
 
 /* Development-only IDs used by both the firmware and libusb sender. */
 #define DISPLAY_USB_VENDOR_ID       0xCAFEU

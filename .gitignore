@@ -7,3 +7,13 @@
 # Local host-tool build output
 /host/usb-command/usb-display-control
 /host/usb-command/usb-display-control.dSYM/
+
+# Local Linux kernel-module build output
+/driver/*.ko
+/driver/*.mod
+/driver/*.mod.c
+/driver/*.o
+/driver/.*.cmd
+/driver/.tmp_versions/
+/driver/Module.symvers
+/driver/modules.order

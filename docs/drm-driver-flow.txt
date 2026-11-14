@@ -1,0 +1,617 @@
+STM32 USB DRM driver flow
+=========================
+
+This file is a map of driver/stm32_usb_drm.c.
+It is not one continuous call stack. Some functions run during USB probe,
+some run during a DRM update, and some run later in a workqueue.
+
+
+1. The shared protocol header
+=============================
+
+The kernel build defines __KERNEL__ before compiling kernel code.
+This is a compile-time flag. The program is not searching for a kernel.
+
+    Building the Linux driver
+              |
+              +-- __KERNEL__ is defined
+              +-- include <linux/types.h>
+
+    Building the firmware or host program
+              |
+              +-- __KERNEL__ is not defined
+              +-- include <stdint.h>
+
+The Linux kernel does not use the normal C standard library. Kernel code uses
+types such as u8, u16, and u32 from <linux/types.h>. Normal C programs use
+types such as uint8_t, uint16_t, and uint32_t from <stdint.h>.
+
+display_protocol.h is shared by both sides, so it must be safe to include in
+both kinds of build. The header currently contains only number macros, so it
+does not strictly need either type header today. The conditional mainly keeps
+the normal <stdint.h> header out of the kernel build. If typed declarations
+are added later, their kernel and normal-C type names must also be handled.
+
+
+2. How probe() builds the main driver object
+============================================
+
+This is execution order from top to bottom. The USB core calls probe() once
+after the STM32 matches our VID and PID.
+
+The three local device pointers do not represent three Discovery Kits:
+
+Physical connection:
+
+    Raspberry Pi USB host controller
+                  |
+              USB cable
+                  |
+          STM32 discovery kit
+
+Linux software objects:
+
+    display       struct stm32_usb_drm *
+       |
+       +-- Our own driver state for this connected display.
+       +-- Holds the DRM object, USB pointer, buffers, worker, and flags.
+       +-- Allocated by devm_drm_dev_alloc().
+
+    drm           struct drm_device *
+       |
+       +-- Linux DRM's view of this display.
+       +-- Points to display->drm inside the display object.
+       +-- Becomes visible as /dev/dri/cardN after registration.
+
+    dma_device    struct device *
+       |
+       +-- Linux device that can perform DMA for this USB connection.
+       +-- Normally represents the Pi's USB host controller.
+       +-- Used when Linux shares an existing framebuffer with this driver.
+
+One other pointer is saved inside display:
+
+    display->udev struct usb_device *
+       |
+       +-- Linux USB's view of the physical STM32 USB device.
+       +-- Used to send bulk messages to the discovery kit.
+
+The relationship is:
+
+    display -------------------- our complete driver state
+       |
+       +-- &display->drm ------- drm points here
+       |
+       +-- display->udev ------- points to the STM32 USB device
+       |
+       +-- display->dma_device - points to the Pi-side DMA device
+
+stm32_usb_probe(interface, id)
+          |
+          v
+Declare display, drm, and dma_device pointers
+          |
+          |  These are only empty pointer variables so far.
+          |
+          v
+Check that this is USB interface 0
+          |
+          +-- Wrong interface: return -ENODEV
+          |
+          v
+devm_drm_dev_alloc(...)
+          |
+          +-- Allocate one zero-filled struct stm32_usb_drm
+          +-- Initialize its embedded drm member
+          +-- Return the start address as display
+          |
+          v
+The allocated object now looks like this:
+
+display
+  |
+  v
++-----------------------------------------------------------+
+| drm                                                       |
+| One DRM device. It is initialized, but not registered yet.|
++-----------------------------------------------------------+
+| pipe                                                      |
+| Later holds one primary plane, one CRTC, and one encoder.  |
++-----------------------------------------------------------+
+| connector                                                 |
+| Later represents the fixed 800x480 USB display.           |
++-----------------------------------------------------------+
+| udev                                                      |
+| Later points to the matching Linux USB device.            |
++-----------------------------------------------------------+
+| bulk_out_endpoint / bulk_in_endpoint                      |
+| Later hold the endpoint numbers found during probe().     |
++-----------------------------------------------------------+
+| pending_frame                                             |
+| Later points to the newest frame waiting to be sent.      |
++-----------------------------------------------------------+
+| tx_frame                                                  |
+| Later points to the frame currently being sent.           |
++-----------------------------------------------------------+
+| usb_chunk                                                 |
+| Later points to the small buffer used for each USB chunk. |
++-----------------------------------------------------------+
+| frame_work / frame_lock                                   |
+| Later control the worker and protect shared frame state.  |
++-----------------------------------------------------------+
+| connected / pipe_enabled / frame_pending                  |
+| State flags used by the DRM callback and worker.          |
++-----------------------------------------------------------+
+
+          |
+          v
+drm = &display->drm
+          |
+          +-- drm now points to the embedded DRM device
+          |
+          v
+display->udev = interface_to_usbdev(interface)
+          |
+          +-- udev now points to the matching USB device
+          |
+          v
+Initialize frame_lock and frame_work
+          |
+          +-- The mutex starts unlocked
+          +-- The worker is prepared but not running
+          |
+          v
+Find the bulk OUT and IN endpoints
+          |
+          +-- Fill bulk_out_endpoint and bulk_in_endpoint
+          |
+          v
+Allocate pending_frame and tx_frame
+          |
+          +-- Each allocation holds one 768,000-byte RGB565 frame
+          |
+          v
+Allocate usb_chunk
+          |
+          +-- Used to send one smaller part of the frame at a time
+          |
+          v
+Get the USB controller's DMA device
+          |
+          +-- Used when importing shared framebuffers
+          |
+          v
+Initialize DRM mode configuration
+          |
+          +-- Allow only 800x480
+          +-- Prefer 16-bit shadow buffers
+          |
+          v
+Initialize connector
+          |
+          +-- Represents the fixed USB display
+          +-- Reports the LCD's physical size
+          |
+          v
+Initialize simple display pipe
+          |
+          +-- Initialize the primary plane
+          +-- Initialize the CRTC
+          +-- Initialize the encoder
+          +-- Attach them to the connector
+          |
+          v
+drm_mode_config_reset()
+          |
+          +-- Create the first valid DRM object states
+          |
+          v
+usb_set_intfdata(interface, drm)
+          |
+          +-- Save drm so disconnect() can find it later
+          |
+          v
+drm_dev_register()
+          |
+          +-- Publish the completed DRM device to userspace
+          +-- The device can now appear as /dev/dri/cardN
+          |
+          v
+Add framebuffer-console support and return success
+
+The drm, pipe, and connector are structures inside the one display object.
+They are not separate programs or separate allocations.
+
+to_stm32_usb_drm() performs the reverse lookup. Given the address of the
+embedded drm member, it finds the beginning of the surrounding display object.
+
+
+!!!!!
+Before this line, the DRM object exists only inside the kernel:
+
+DRM object allocated
+DRM mode configured
+Connector created
+Plane, CRTC, and encoder created
+
+But userspace cannot open it yet.
+
+drm_dev_register() tells the DRM core:
+
+> This driver has finished setting up its device. Publish it to userspace now.
+
+The registration chain is conceptually:
+
+Our probe()
+    |
+    v
+drm_dev_register(drm, 0)
+    |
+    v
+DRM core allocates a primary minor number
+    |
+    v
+DRM core selects the standard name "card%d"
+    |
+    v
+Linux device core registers the character device
+    |
+    v
+devtmpfs/udev creates the device node
+    |
+    v
+/dev/dri/cardN
+
+Linux’s DRM code explicitly selects names according to the node type:
+
+if (minor->type == DRM_MINOR_RENDER)
+    name = "renderD%d";
+else
+    name = "card%d";
+!!!!!
+
+3. Callback tables
+==================
+
+Several structures near the bottom are callback tables. Think of each one as
+a list of phone numbers that Linux can call later.
+
+stm32_usb_driver
+|
++-- id_table   -> cafe:4010
++-- probe      -> stm32_usb_probe()
++-- disconnect -> stm32_usb_disconnect()
+
+stm32_usb_drm_driver
+|
++-- fops                 -> normal DRM file operations
++-- GEM/shmem operations -> create and manage framebuffer memory
++-- gem_prime_import     -> import a shared framebuffer
+
+stm32_usb_connector_funcs
+|
++-- detect     -> report that the USB display is connected
++-- fill_modes -> ask the connector helper for its modes
+
+stm32_usb_connector_helpers
+|
++-- get_modes -> add the fixed 800x480 mode
+
+stm32_usb_pipe_funcs
+|
++-- mode_valid -> accept only the fixed display timing
++-- check      -> accept only one full-screen 800x480 plane
++-- enable     -> queue the first frame
++-- update     -> queue a changed frame
++-- disable    -> stop frame work
+
+stm32_usb_mode_config_funcs
+|
++-- fb_create     -> create a GEM framebuffer
++-- atomic_check  -> validate one complete DRM state change
++-- atomic_commit -> apply that state change
+
+Writing a function name into one of these structures does not call it.
+It registers the function so the USB or DRM core can call it later.
+
+
+4. Connecting the STM32
+=======================
+
+STM32 is plugged into the Pi
+          |
+          v
+Linux USB core reads VID/PID
+          |
+          v
+stm32_usb_ids matches cafe:4010
+          |
+          v
+stm32_usb_probe()
+          |
+          +-- Allocate one stm32_usb_drm object
+          |
+          +-- Save the USB device pointer
+          |
+          +-- stm32_usb_find_endpoints()
+          |      |
+          |      +-- Find bulk OUT endpoint 1
+          |      +-- Find bulk IN endpoint 1
+          |
+          +-- Allocate pending_frame and tx_frame
+          |
+          +-- Initialize GEM/shmem and DRM mode configuration
+          |
+          +-- Initialize the USB connector
+          |
+          +-- Initialize the simple display pipe
+          |
+          +-- drm_dev_register()
+          |
+          v
+The Pi now has another DRM card under /dev/dri/
+
+
+5. Asking the driver about the display
+======================================
+
+modetest or a compositor asks for connectors and modes
+          |
+          v
+DRM core
+          |
+          v
+stm32_usb_connector_detect()
+          |
+          +-- Return connected
+          |
+          v
+stm32_usb_connector_get_modes()
+          |
+          +-- Copy the fixed 800x480 mode
+          +-- Add it to the connector's mode list
+
+
+6. Sending a new DRM framebuffer
+================================
+
+Application or compositor changes a DRM framebuffer
+          |
+          v
+DRM atomic check
+          |
+          +-- The plane's format list allows only RGB565
+          |
+          v
+stm32_usb_pipe_check()
+          |
+          +-- Require one full-screen 800x480 plane
+          +-- Tell DRM to provide software vblank completion
+          |
+          v
+DRM atomic commit
+          |
+          +-- First frame: stm32_usb_pipe_enable()
+          |
+          +-- Later frame: stm32_usb_pipe_update()
+                            |
+                            v
+                   stm32_usb_queue_frame()
+                            |
+                            +-- Lock frame state
+                            +-- Copy all rows into pending_frame
+                            +-- Set frame_pending = true
+                            +-- Unlock frame state
+                            +-- Schedule frame_work
+                            |
+                            v
+                   DRM callback returns
+
+The USB send does not happen on this same call stack. schedule_work() asks the
+kernel to run stm32_usb_frame_work() separately.
+
+
+7. Workqueue and USB transfer
+=============================
+
+Kernel workqueue later runs stm32_usb_frame_work()
+          |
+          +-- Check connected, pipe_enabled, and frame_pending
+          |
+          +-- Swap pending_frame and tx_frame pointer roles
+          |
+          +-- Clear frame_pending
+          |
+          v
+stm32_usb_send_frame(tx_frame)
+          |
+          +-- Build the 20-byte FRAME_RGB565 command
+          |
+          +-- stm32_usb_bulk_out(command)
+          |
+          +-- Send 768,000 pixel bytes in 16 KiB chunks
+          |      |
+          |      +-- stm32_usb_bulk_out(chunk)
+          |      +-- Repeat until the complete frame is sent
+          |
+          +-- stm32_usb_bulk_in(response)
+          |
+          +-- Check ACK1, command number, and OK status
+          |
+          v
+If another frame became pending while USB was busy, send that newest frame.
+Otherwise, the worker returns.
+
+
+8. What the nested USB call means
+=================================
+
+The original expression is:
+
+    ret = usb_bulk_msg(display->udev,
+                       usb_sndbulkpipe(display->udev,
+                                       display->bulk_out_endpoint),
+                       data, length, &actual_length, timeout);
+
+There is no function definition inside another function. C evaluates the
+inner function call first and passes its returned value to the outer call.
+
+The same code can be pictured as:
+
+    pipe = usb_sndbulkpipe(display->udev,
+                           display->bulk_out_endpoint);
+
+    ret = usb_bulk_msg(display->udev, pipe, data, length,
+                       &actual_length, timeout);
+
+Step by step:
+
+usb_sndbulkpipe(USB device, OUT endpoint number)
+          |
+          +-- Build a Linux USB pipe value
+          +-- The value identifies this device, endpoint, direction, and type
+          |
+          v
+usb_bulk_msg(USB device, pipe, data, requested length,
+             address of actual_length, timeout)
+          |
+          +-- Send the bytes
+          +-- Store the real byte count in actual_length
+          +-- Return 0 or a negative Linux error number
+          |
+          v
+ret receives that return status
+
+void *data is a generic pointer to the buffer being sent or filled. The USB
+helper only needs its address and length; it does not need to know what kind
+of command, response, or pixels are stored there.
+
+The & in &actual_length means "give the function this variable's address."
+That lets usb_bulk_msg() write the completed byte count back into our variable.
+
+The wrapper then checks two different failures:
+
+    if (ret)
+        return ret;
+
+The USB operation itself failed.
+
+    if (actual_length != length)
+        return -EIO;
+
+USB reported success, but it moved fewer bytes than requested.
+
+    return 0;
+
+The operation succeeded and moved every requested byte.
+
+stm32_usb_bulk_in() works the same way. Its only important difference is that
+usb_rcvbulkpipe() selects the IN direction, from STM32 to Pi.
+
+
+9. Disconnecting the STM32
+==========================
+
+USB cable is unplugged
+          |
+          v
+Linux USB core calls stm32_usb_disconnect()
+          |
+          +-- connected = false
+          +-- Forget any pending frame
+          +-- drm_dev_unplug()
+          +-- Wait for frame_work to stop
+          +-- Shut down the DRM atomic state
+          |
+          v
+No new USB or DRM work can use the disconnected display
+
+
+10. A small way to learn this file
+==================================
+
+Do not try to memorize every structure or read the file as one long story.
+Start with three entry points: probe(), pipe_update(), and disconnect(). Follow
+only one arrow path at a time. Treat the callback structures as contact lists,
+and rewrite a nested expression into temporary variables when it looks dense.
+The Linux helper names will become familiar through repetition; looking them
+up is a normal part of kernel development.
+
+## Where everything fits
+
+USERSPACE
+================================================
+
+modetest / desktop compositor / application
+                   |
+                   | DRM ioctl system calls
+                   v
+
+KERNEL SPACE
+================================================
+
+Our stm32_usb_drm kernel driver
+                   |
+                   v
+       struct stm32_usb_drm
+       |
+       +-- drm ----------> Linux DRM core
+       |
+       +-- udev ---------> Linux USB core
+       |
+       +-- dma_device ---> Linux device/DMA system
+                   |
+                   v
+
+HARDWARE
+================================================
+
+Pi USB host controller
+          |
+      USB cable
+          |
+STM32 discovery kit
+          |
+         LCD
+
+
+## How /dev/dri/cardN appears
+
+The important line is:
+
+ret = drm_dev_register(drm, 0);
+
+Before this line, the DRM object exists only inside the kernel:
+
+DRM object allocated
+DRM mode configured
+Connector created
+Plane, CRTC, and encoder created
+
+But userspace cannot open it yet.
+
+drm_dev_register() tells the DRM core:
+
+> This driver has finished setting up its device. Publish it to userspace now.
+
+The registration chain is conceptually:
+
+Our probe()
+    |
+    v
+drm_dev_register(drm, 0)
+    |
+    v
+DRM core allocates a primary minor number
+    |
+    v
+DRM core selects the standard name "card%d"
+    |
+    v
+Linux device core registers the character device
+    |
+    v
+devtmpfs/udev creates the device node
+    |
+    v
+/dev/dri/cardN

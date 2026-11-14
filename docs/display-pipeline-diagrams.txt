@@ -1,0 +1,455 @@
+## Revised normal GPU and HDMI system
+
++================================================================================+
+| COMPUTER                                                                       |
+|                                                                                |
+|  +----------------------------------------------------------------------------+|
+|  | USERSPACE                                                                  ||
+|  |                                                                            ||
+|  |  Application / display server / compositor                                 ||
+|  |          |                                              |                  ||
+|  |          | Rendering commands                           | Atomic KMS commit||
+|  |          | (create/change actual framebuffer pixels)    | (configuration:  ||
+|  |          |                                              | which framebuffer,||
+|  |          |                                              | mode, positions)  ||
+|  +----------|----------------------------------------------|------------------+|
+|             |                                              |                   |
+|             v                                              v                   |
+|  +----------------------------------------------------------------------------+|
+|  | LINUX KERNEL                                                               ||
+|  |                                                                            ||
+|  |  DRM rendering driver                     DRM/KMS core and display driver   ||
+|  |          |                                      |                          ||
+|  |          | Submit GPU work                      | KMS software pipeline     ||
+|  |          |                                      |                          ||
+|  |          |                     +----------------+----------------------+    ||
+|  |          |                     |                |              |       |    ||
+|  |          |                 Plane object     CRTC object    Encoder   Connector||
+|  |          |                 - framebuffer    - mode/timing  object    object ||
+|  |          |                 - format         - active       - route   - modes||
+|  |          |                 - position                                  - status||
+|  |          |                     |                |              |       |    ||
+|  |          |                     | Configure      | Configure    | Config/rep.||
+|  +----------|---------------------|----------------|--------------|-------|----+|
+|             |                     |                |              |       |     |
+|             v                     v                v              v       v     |
+|  +----------------------------------------------------------------------------+|
+|  | GPU / DISPLAY HARDWARE                                                     ||
+|  |                                                                            ||
+|  |  GPU rendering cores                                                       ||
+|  |          |                                                                 ||
+|  |          | Write actual pixel values                                       ||
+|  |          v                                                                 ||
+|  |  +-----------------------+                                                 ||
+|  |  | Framebuffer in VRAM   |                                                 ||
+|  |  +-----------|-----------+                                                 ||
+|  |              |                                                             ||
+|  |              | Direct memory reads initiated by plane-fetch hardware       ||
+|  |              v                                                             ||
+|  |  +-----------------------+     +----------------------+                    ||
+|  |  | Plane-fetch hardware |---->| Display controller   |                    ||
+|  |  | Reads framebuffer    |     | / hardware CRTC      |                    ||
+|  |  +-----------------------+     | - combines planes    |                    ||
+|  |                                | - generates timing   |                    ||
+|  |                                +----------|-----------+                    ||
+|  |                                           | Timed pixel stream             ||
+|  |                                           v                                ||
+|  |                                +----------------------+                    ||
+|  |                                | HDMI encoder        |                    ||
+|  |                                | and HDMI PHY        |                    ||
+|  |                                +----------|-----------+                    ||
+|  |                                           | HDMI electrical signal         ||
+|  +-------------------------------------------|--------------------------------+|
+|                                              v                                 |
+|                                  Physical HDMI connector                       |
++==============================================|=================================+
+                                               |
+                                               | Actual encoded pixels
+                                               v
++================================================================================+
+| HDMI CABLE                                                                     |
++==============================================|=================================+
+                                               |
+                                               v
++================================================================================+
+| MONITOR                                                                        |
+|                                                                                |
+|  HDMI receiver → image processing/scaler → timing controller → LCD panel       |
++================================================================================+
+
+
+
+
+---
+
+## Revised USB display system
+
++================================================================================+
+| LINUX HOST: RASPBERRY PI OR ANOTHER LINUX COMPUTER                            |
+|                                                                                |
+|  +----------------------------------------------------------------------------+|
+|  | USERSPACE                                                                  ||
+|  |                                                                            ||
+|  |  Application / display server / compositor                                 ||
+|  |          |                                              |                  ||
+|  |          | Rendering commands                           | Atomic KMS commit||
+|  |          | (create/change actual pixels)                | (select completed||
+|  |          |                                              | framebuffer and  ||
+|  |          |                                              | display state)    ||
+|  +----------|----------------------------------------------|------------------+|
+|             |                                              |                   |
+|             v                                              v                   |
+|  +----------------------------------------------------------------------------+|
+|  | LINUX KERNEL                                                               ||
+|  |                                                                            ||
+|  |  GPU rendering driver                         Our STM32 USB DRM driver      ||
+|  |          |                                         |                       ||
+|  |          | Submit rendering work                   v                       ||
+|  |          |                              +-------------------------------+  ||
+|  |          |                              | DRM/KMS software pipeline     |  ||
+|  |          |                              |                               |  ||
+|  |          |                              | Plane                         |  ||
+|  |          |                              | - selects RGB565 framebuffer  |  ||
+|  |          |                              |             |                 |  ||
+|  |          |                              |             v                 |  ||
+|  |          |                              | CRTC                         |  ||
+|  |          |                              | - logical 800x480 pipeline    |  ||
+|  |          |                              | - no Pi hardware scanout      |  ||
+|  |          |                              |             |                 |  ||
+|  |          |                              |             v                 |  ||
+|  |          |                              | Encoder                      |  ||
+|  |          |                              | - logical USB route           |  ||
+|  |          |                              |             |                 |  ||
+|  |          |                              |             v                 |  ||
+|  |          |                              | Connector                    |  ||
+|  |          |                              | - reports connected           |  ||
+|  |          |                              | - reports 800x480 mode        |  ||
+|  |          |                              +-------------|-----------------+  ||
+|  |          |                                            |                    ||
+|  |          |                                 Call pipe update                ||
+|  |          |                                            |                    ||
+|  +----------|--------------------------------------------|--------------------+|
+|             |                                            |                     |
+|             v                                            |                     |
+|  +----------------------------------------------------------------------------+|
+|  | HOST GPU RENDERING HARDWARE AND MEMORY                                     ||
+|  |                                                                            ||
+|  |  GPU rendering cores                                                       ||
+|  |          |                                                                 ||
+|  |          | Write actual pixel values                                       ||
+|  |          v                                                                 ||
+|  |  +-----------------------------------+                                     ||
+|  |  | Completed framebuffer            |<-------------------------+          ||
+|  |  | in Pi system RAM or GPU memory   |                          |          ||
+|  |  +-----------------|-----------------+                          |          ||
+|  |                    |                                            |          ||
+|  |                    | Our driver maps and reads this framebuffer |          ||
+|  +--------------------|--------------------------------------------|----------+|
+|                       |                (see below diagram for more |           |
+|                       |                      specifc setup objects)|           |
+|                       v                                            |           |
+|  +----------------------------------------------------------------------------+|
+|  | OUR DRIVER'S SOFTWARE PIXEL-TRANSFER PATH                                  ||
+|  |                                                                            ||
+|  |  stm32_usb_pipe_update() <---------------- KMS calls this ----------------+||
+|  |          |                                                                 ||
+|  |          | CPU copies actual RGB565 pixels                                ||
+|  |          v                                                                 ||
+|  |  pending_frame                                                             ||
+|  |          |                                                                 ||
+|  |          | schedule_work()                                                 ||
+|  |          v                                                                 ||
+|  |  frame_work                                                                ||
+|  |          |                                                                 ||
+|  |          | Swap pending_frame and tx_frame                                 ||
+|  |          v                                                                 ||
+|  |  tx_frame                                                                  ||
+|  |          |                                                                 ||
+|  |          | Copy smaller pieces                                             ||
+|  |          v                                                                 ||
+|  |  usb_chunk                                                                 ||
+|  |          |                                                                 ||
+|  |          | usb_bulk_msg()                                                  ||
+|  +----------|-----------------------------------------------------------------+|
+|             v                                                                  |
+|  +----------------------------------------------------------------------------+|
+|  | HOST USB HARDWARE                                                          ||
+|  |                                                                            ||
+|  |  USB host controller                                                       ||
+|  |  - reads usb_chunk                                                         ||
+|  |  - creates and transmits USB packets                                       ||
+|  |          |                                                                 ||
+|  +----------|-----------------------------------------------------------------+|
+|             v                                                                  |
+|        Host USB port                                                           |
+|                                                                                |
+|  +----------------------------------------------------------------------------+|
+|  | HOST LOCAL DISPLAY HARDWARE — NOT USED FOR THE STM32 SCREEN                ||
+|  |                                                                            ||
+|  |  Local plane fetch → display controller → HDMI encoder → host HDMI port    ||
+|  |                                                                            ||
+|  |  This hardware could simultaneously drive a normal HDMI monitor, but the   ||
+|  |  STM32 framebuffer does not travel through this path.                      ||
+|  +----------------------------------------------------------------------------+|
++=============|==================================================================+
+              |
+              | USB packets containing actual RGB565 pixels
+              v
++================================================================================+
+| USB CABLE                                                                      |
++=============|==================================================================+
+              |
+              v
++================================================================================+
+| STM32U5G9J-DK2                                                                 |
+|                                                                                |
+|  +----------------------------------------------------------------------------+|
+|  | STM32 USB HARDWARE AND FIRMWARE                                            ||
+|  |                                                                            ||
+|  |  OTG_HS receives packets                                                   ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  HAL PCD and USBX process them                                             ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  RGB565 bytes are written into back_buffer                                 ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  Firmware requests a page flip                                             ||
+|  +----------|-----------------------------------------------------------------+|
+|             v                                                                  |
+|  +----------------------------------------------------------------------------+|
+|  | STM32 DISPLAY HARDWARE                                                     ||
+|  |                                                                            ||
+|  |  LTDC reaches vertical blanking                                            ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  LTDC changes the active framebuffer address                               ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  LTDC directly reads RGB565 pixels from STM32 SRAM                         ||
+|  |          |                                                                 ||
+|  |          v                                                                 ||
+|  |  LTDC generates the physical LCD pixel stream                              ||
+|  |          |                                                                 ||
+|  +----------|-----------------------------------------------------------------+|
+|             v                                                                  |
+|         LCD panel                                                              |
++================================================================================+
+
+---
+
+# DISTINCTION
+Our USB display does not have a Pi-side chunk of dedicated display hardware where every KMS object maps to a physical block.
+
+## Normal HDMI mapping
+
+KMS SOFTWARE                   LOCAL DISPLAY HARDWARE
+
+Plane object          →        Plane-fetch hardware
+CRTC object           →        Display controller/timing hardware
+Encoder object        →        HDMI encoder
+Connector object      →        HDMI port and attached monitor
+
+## Our USB mapping
+
+KMS SOFTWARE                   OUR IMPLEMENTATION
+
+Plane object          →        CPU maps and copies the framebuffer
+
+CRTC object           →        Logical 800x480 display state
+                                No Pi-side scanout hardware
+                                No Pi-side hardware vblank
+
+Encoder object        →        Logical route to the USB connector
+                                No physical encoding hardware
+
+Connector object      →        Represents the connected STM32 USB display
+                                Reports connected and fixed 800x480 mode
+
+The actual path is:
+
++------------------------------ RASPBERRY PI ------------------------------+
+
+GPU rendering cores
+        |
+        v
+Framebuffer in Pi memory
+        |
+        | KMS plane selects this framebuffer
+        v
+stm32_usb_pipe_update()
+        |
+        | CPU copies pixels
+        v
+pending_frame → tx_frame → usb_chunk
+        |
+        v
+USB host-controller hardware
+        |
+        v
+USB port
+
++----------------------------------|---------------------------------------+
+                                   |
+                                   | USB pixel data
+                                   v
+
++-------------------------------- STM32 ----------------------------------+
+
+STM32 USB controller
+        |
+        v
+Back framebuffer in STM32 SRAM
+        |
+        v
+LTDC
+  - fetches framebuffer pixels
+  - combines/configures its LCD layer
+  - generates display timing
+        |
+        v
+LCD panel
+
+## Where the equivalent hardware exists
+
+The closest equivalent to the normal GPU display hardware is on the STM32:
+
+NORMAL GPU                       OUR STM32
+
+Plane-fetch hardware     →       LTDC framebuffer fetch
+Hardware CRTC            →       LTDC timing generator
+HDMI encoder             →       LTDC/LCD output interface
+HDMI monitor             →       Onboard LCD panel
+
+---
+
+# More Specific With Our Code Flow
+## The code flow with object boxes
+
++-------------------------------------------------------------------+
+| GPU RENDERING HARDWARE                                            |
+|                                                                   |
+| GPU rendering cores                                               |
+|         |                                                         |
+|         v                                                         |
+| Completed RGB565 framebuffer in Pi memory                         |
++-------------------------------|-----------------------------------+
+                                |
+                                v
++-------------------------------------------------------------------+
+| KMS PLANE OBJECT                                                  |
+| display->pipe.plane                                               |
+|                                                                   |
+| Important state:                                                  |
+|     plane_state->fb       = framebuffer to display                |
+|     plane_state->crtc_x/y = position                              |
+|     plane_state->crtc_w/h = displayed size                        |
+|                                                                   |
+| Our plane only supports:                                          |
+|     RGB565                                                        |
+|     full-screen 800x480                                           |
+|     position (0, 0)                                               |
++-------------------------------|-----------------------------------+
+                                |
+                                | Selected framebuffer
+                                v
++-------------------------------------------------------------------+
+| KMS CRTC OBJECT                                                   |
+| display->pipe.crtc                                                |
+|                                                                   |
+| Represents one logical 800x480 display pipeline.                  |
+|                                                                   |
+| Important state:                                                  |
+|     enabled or disabled                                           |
+|     selected 800x480 mode                                         |
+|     no Pi-side hardware vblank                                    |
+|                                                                   |
+| Relevant callbacks:                                               |
+|     stm32_usb_pipe_check()                                        |
+|     stm32_usb_pipe_enable()                                       |
+|     stm32_usb_pipe_disable()                                      |
+|     stm32_usb_pipe_update()                                       |
++-------------------------------|-----------------------------------+
+                                |
+                                | Atomic update accepted
+                                v
++-------------------------------------------------------------------+
+| OUR PIPE UPDATE CALLBACK                                          |
+| stm32_usb_pipe_update()                                           |
+|                                                                   |
+|     plane_state = pipe->plane.state;                              |
+|     framebuffer = plane_state->fb;                                |
+|     stm32_usb_queue_frame(...);                                   |
+|                                                                   |
+| This is where our driver begins handling the actual pixel bytes.  |
++-------------------------------|-----------------------------------+
+                                |
+                                | CPU copies actual RGB565 pixels
+                                v
++-------------------------------------------------------------------+
+| DRIVER FRAME BUFFERS AND WORKER                                   |
+|                                                                   |
+| pending_frame                                                     |
+|       |                                                           |
+|       v                                                           |
+| tx_frame                                                          |
+|       |                                                           |
+|       v                                                           |
+| usb_chunk                                                         |
++-------------------------------|-----------------------------------+
+                                |
+                                v
++-------------------------------------------------------------------+
+| USB HARDWARE                                                      |
+|                                                                   |
+| USB host controller → USB port → cable → STM32                    |
++-------------------------------------------------------------------+
+
+The encoder and connector are connected to this pipeline, but they do not sit inside the pixel-copy path:
+
+                   +------------------------------------+
+                   | KMS ENCODER OBJECT                 |
+                   | display->pipe.encoder              |
+                   |                                    |
+CRTC object ------>| Logically routes the CRTC output   |
+                   | to the USB connector.              |
+                   |                                    |
+                   | No custom encoder callback.        |
+                   | No HDMI or USB encoding happens    |
+                   | inside this object.                |
+                   +------------------|-----------------+
+                                      |
+                                      v
+                   +------------------------------------+
+                   | KMS CONNECTOR OBJECT               |
+                   | display->connector                 |
+                   |                                    |
+                   | Reports:                           |
+                   | - connected                        |
+                   | - fixed 800x480 mode               |
+                   | - physical LCD size                |
+                   | - connector type USB               |
+                   |                                    |
+                   | Important callbacks:               |
+                   | - stm32_usb_connector_detect()     |
+                   | - stm32_usb_connector_get_modes()  |
+                   +------------------------------------+
+
+## How all four relate
+
+CONTROL MODEL
+
++-------------+    +-------------+    +-------------+    +-------------+
+| Plane       |--->| CRTC        |--->| Encoder     |--->| Connector   |
+|             |    |             |    |             |    |             |
+| Which       |    | Which mode  |    | Which route |    | Which       |
+| framebuffer |    | and pipeline|    | to output   |    | display     |
++------+------+    +------+------+    +------+------+    +-------------+
+       |
+       | This is the framebuffer we must actually transport
+       v
+stm32_usb_pipe_update()
+       |
+       v
+pending_frame → tx_frame → usb_chunk → USB

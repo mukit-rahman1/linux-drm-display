@@ -1,0 +1,217 @@
+## The complete DRM/KMS display pipeline
+
+Framebuffer containing finished pixels
+                 |
+                 v
+Plane: which framebuffer should be shown?
+                 |
+                 v
+CRTC: combine planes and produce display timing
+                 |
+                 v
+Encoder: convert/route the pixel stream toward an output
+                 |
+                 v
+Connector: represent the output and connected display
+                 |
+                 v
+                Monitor
+
+### Plane
+
+A plane describes an image layer.
+
+It contains state such as:
+
+- Which framebuffer to display
+- Where it appears
+- Its width and height
+- Whether it is enabled
+
+The plane does not draw anything. The application or compositor has already drawn the pixels into the framebuffer.
+
+### CRTC
+
+CRTC originally meant “Cathode Ray Tube Controller,” but the name remains for modern displays.
+
+It controls one display scanout pipeline:
+
+- Selects the display mode
+- Controls display timings
+- Combines the active planes
+- Produces frames in the correct order
+**In our USB driver, the CRTC is mainly a DRM software model. The actual hardware scanout happens later on the STM32 using LTDC.**
+
+
+### Encoder
+
+The encoder takes the CRTC’s output and prepares or routes it toward a connector.
+- HDMI encoder
+- DisplayPort encoder
+- DSI encoder
+Our USB display has no conventional HDMI or DisplayPort encoder. DRM still needs the encoder object to represent:
+Our display pipeline → our USB connector
+Our encoder is mostly a scaffold—a required logical piece of the DRM/KMS model.
+The real “encoding and transport” work is performed by our framebuffer-copy and USB functions.
+
+
+### Connector
+A connector represents the display output visible to Linux.
+
+
+It stores information such as:
+
+- Whether a display is connected
+- Which modes the display supports
+- Its physical dimensions
+- Which encoder can drive it
+
+The connector is not just a table of function pointers. It is a real DRM object containing state and display information. The callback tables tell DRM how to operate that object.
+
+
+## DRM versus KMS
+
+DRM is the larger Linux graphics subsystem. It includes:
+
+- Graphics device management
+- Framebuffer memory management
+- GPU rendering interfaces
+- Synchronization
+- KMS display control
+KMS means Kernel Mode Setting. It is the display-control portion inside DRM.
+KMS manages:
+Planes → CRTC → Encoder → Connector → Display
+
+## How rendering normally reaches a monitor
+
+Your read is mostly correct:
+
+Application or compositor
+          |
+          v
+GPU renders pixels into a framebuffer
+          |
+          v
+KMS selects that framebuffer for a plane
+          |
+          v
+Display controller scans the framebuffer
+          |
+          v
+Encoder and connector send it to the monitor
+
+The display controller is a hardware block separate from the GPU’s rendering cores. It reads the completed framebuffer continuously, much like LTDC reads the STM32 framebuffer.
+
+This scanout is DMA-like, but it normally uses a dedicated display controller rather than a general-purpose DMA peripheral.
+
+Our project instead does:
+
+DRM framebuffer in Pi memory
+          |
+          v
+CPU copies it into pending_frame
+          |
+          v
+USB transfers it to STM32 back buffer
+          |
+          v
+STM32 performs a vblank page flip
+          |
+          v
+LTDC scans the front buffer into the LCD
+
+
+---
+
+Extra Notes
+## CRTC timing and frame rate
+
+For a fixed 60 Hz display mode, the CRTC repeatedly generates something like:
+
+Visible line 0
+Visible line 1
+...
+Visible line 479
+Vertical blanking
+Visible line 0 of the next refresh
+...
+
+The timing configuration includes:
+
+- Pixel clock
+- Number of visible pixels per line
+- Horizontal blanking and synchronization
+- Number of visible lines
+- Vertical blanking and synchronization
+
+Together, those determine the refresh rate:
+
+refresh rate = pixel clock / (total pixels per line × total lines per frame)
+
+The CRTC usually does not continuously change this timing when a game slows down. If the display stays at 60 Hz, the CRTC still refreshes 60 times per second.
+
+
+## What the CRTC sends to the encoder
+
+The CRTC conceptually produces a continuous display stream:
+
+Finished plane composition
+        +
+Pixel colors in scanout order
+        +
+Horizontal and vertical timing
+        |
+        v
+Encoder
+
+For each refresh, it sends pixels in order:
+
+top-left pixel → across the first row
+               → across the next row
+               → ...
+               → bottom-right pixel
+               → blanking interval
+               → repeat
+
+The CRTC is not merely filling a framebuffer. It reads the selected framebuffer and turns it into a timed stream.
+
+## What an HDMI encoder does
+
+An HDMI encoder converts that internal display stream into the format required by HDMI.
+
+CRTC output
+  Pixel values
+  Pixel clock
+  Synchronization/timing
+        |
+        v
+HDMI encoder
+  Formats colors for HDMI
+  Adds HDMI control information
+  Encodes the digital stream
+        |
+        v
+HDMI PHY
+  Produces the electrical signals
+        |
+        v
+HDMI connector pins
+        |
+        v
+Cable and monitor
+
+The exact division between the encoder and PHY depends on the hardware.
+
+## The connector does not receive pixel data in memory
+
+This is the most important correction.
+
+The DRM connector structure is not a container that receives pixels from the encoder. It is Linux’s software representation of the output.
+
+It stores things such as:
+
+- Connector type
+- Connected/disconnected status
+- Supported display modes
+- Physical display size
+- Which encoder can drive it
