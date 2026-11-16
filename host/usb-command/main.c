@@ -68,8 +68,9 @@ static void print_usage(const char *program)
           "Usage:\n"
           "  %s color RED GREEN BLUE\n"
           "  %s rect X Y WIDTH HEIGHT RED GREEN BLUE\n"
+          "  %s damage X Y WIDTH HEIGHT RED GREEN BLUE\n"
           "  %s animate [FRAME_COUNT]\n",
-          program, program, program);
+          program, program, program, program);
 }
 
 static const char *status_name(uint8_t status)
@@ -123,6 +124,35 @@ static int build_command(int argc, char **argv, uint8_t *packet,
     }
 
     command = DISPLAY_COMMAND_DRAW_RECTANGLE;
+    write_u16_le(&packet[DISPLAY_COMMAND_X_OFFSET], values[0]);
+    write_u16_le(&packet[DISPLAY_COMMAND_Y_OFFSET], values[1]);
+    write_u16_le(&packet[DISPLAY_COMMAND_WIDTH_OFFSET], values[2]);
+    write_u16_le(&packet[DISPLAY_COMMAND_HEIGHT_OFFSET], values[3]);
+    packet[DISPLAY_COMMAND_RED_OFFSET] = (uint8_t)values[4];
+    packet[DISPLAY_COMMAND_GREEN_OFFSET] = (uint8_t)values[5];
+    packet[DISPLAY_COMMAND_BLUE_OFFSET] = (uint8_t)values[6];
+  }
+  else if ((argc == 9) && (strcmp(argv[1], "damage") == 0))
+  {
+    for (int index = 0; index < 7; ++index)
+    {
+      const unsigned long maximum = (index < 4) ? 65535U : 255U;
+      if (parse_number(argv[index + 2], maximum, &values[index]) != 0)
+      {
+        return -1;
+      }
+    }
+
+    if ((values[2] == 0U) || (values[3] == 0U) ||
+        (values[0] >= DISPLAY_FRAME_WIDTH) ||
+        (values[1] >= DISPLAY_FRAME_HEIGHT) ||
+        (values[2] > (DISPLAY_FRAME_WIDTH - values[0])) ||
+        (values[3] > (DISPLAY_FRAME_HEIGHT - values[1])))
+    {
+      return -1;
+    }
+
+    command = DISPLAY_COMMAND_RECT_RGB565;
     write_u16_le(&packet[DISPLAY_COMMAND_X_OFFSET], values[0]);
     write_u16_le(&packet[DISPLAY_COMMAND_Y_OFFSET], values[1]);
     write_u16_le(&packet[DISPLAY_COMMAND_WIDTH_OFFSET], values[2]);
@@ -195,6 +225,15 @@ static void generate_animation_frame(uint8_t *frame, uint32_t frame_number)
   }
 }
 
+static void generate_damage_payload(uint8_t *payload, uint32_t pixels,
+                                    uint16_t color)
+{
+  for (uint32_t pixel = 0U; pixel < pixels; ++pixel)
+  {
+    write_u16_le(&payload[pixel * DISPLAY_FRAME_BYTES_PER_PIXEL], color);
+  }
+}
+
 static int send_request(libusb_device_handle *device,
                         uint8_t *command_packet,
                         uint8_t *payload,
@@ -229,7 +268,7 @@ static int send_request(libusb_device_handle *device,
                                       USB_TIMEOUT_MS);
     if ((usb_result != LIBUSB_SUCCESS) || (transferred != payload_size))
     {
-      fprintf(stderr, "Frame transfer failed: %s (%d of %d bytes)\n",
+      fprintf(stderr, "Pixel transfer failed: %s (%d of %d bytes)\n",
               libusb_error_name(usb_result), transferred, payload_size);
       return -1;
     }
@@ -276,6 +315,7 @@ int main(int argc, char **argv)
   uint8_t command_packet[DISPLAY_COMMAND_SIZE];
   uint8_t *frame = NULL;
   uint16_t animation_frames;
+  uint8_t command;
   int result = EXIT_FAILURE;
   int usb_result;
 
@@ -284,6 +324,7 @@ int main(int argc, char **argv)
     print_usage(argv[0]);
     return EXIT_FAILURE;
   }
+  command = command_packet[DISPLAY_COMMAND_CODE_OFFSET];
 
   usb_result = libusb_init(&context);
   if (usb_result != LIBUSB_SUCCESS)
@@ -312,7 +353,37 @@ int main(int argc, char **argv)
     goto cleanup;
   }
 
-  if (animation_frames == 0U)
+  if (command == DISPLAY_COMMAND_RECT_RGB565)
+  {
+    const uint32_t width =
+        (uint32_t)command_packet[DISPLAY_COMMAND_WIDTH_OFFSET] |
+        ((uint32_t)command_packet[DISPLAY_COMMAND_WIDTH_OFFSET + 1U] << 8U);
+    const uint32_t height =
+        (uint32_t)command_packet[DISPLAY_COMMAND_HEIGHT_OFFSET] |
+        ((uint32_t)command_packet[DISPLAY_COMMAND_HEIGHT_OFFSET + 1U] << 8U);
+    const uint32_t pixels = width * height;
+    const uint32_t payload_size =
+        pixels * DISPLAY_FRAME_BYTES_PER_PIXEL;
+    const uint16_t color = rgb565(
+        command_packet[DISPLAY_COMMAND_RED_OFFSET],
+        command_packet[DISPLAY_COMMAND_GREEN_OFFSET],
+        command_packet[DISPLAY_COMMAND_BLUE_OFFSET]);
+
+    frame = malloc(payload_size);
+    if (frame == NULL)
+    {
+      fprintf(stderr, "Could not allocate the RGB565 rectangle\n");
+      goto release;
+    }
+
+    generate_damage_payload(frame, pixels, color);
+    if (send_request(device, command_packet, frame, (int)payload_size) == 0)
+    {
+      printf("Sent a %ux%u RGB565 damage rectangle\n", width, height);
+      result = EXIT_SUCCESS;
+    }
+  }
+  else if (animation_frames == 0U)
   {
     if (send_request(device, command_packet, NULL, 0) == 0)
     {

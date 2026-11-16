@@ -10,8 +10,8 @@
 #include "ux_device_stack.h"
 #include "ux_system.h"
 
-//USBX configs (setting 48KiB for now)
-#define USB_MEMORY_SIZE       (48U * 1024U)
+/* Includes two 16 KiB bulk-endpoint buffers and USBX's internal objects. */
+#define USB_MEMORY_SIZE       (96U * 1024U)
 #define USB_DETECT_PIN        GPIO_PIN_1
 #define USB_DETECT_PORT       GPIOA
 #define USB_IRQ_PRIORITY      6U
@@ -51,6 +51,7 @@ typedef enum
   USB_TRANSFER_COMMAND_READY,
   USB_TRANSFER_WAIT_FOR_APPLICATION,
   USB_TRANSFER_RECEIVE_FRAME,
+  USB_TRANSFER_RECEIVE_RECTANGLE,
   USB_TRANSFER_FRAME_READY,
   USB_TRANSFER_SEND_RESPONSE,
 } usb_transfer_state_t;
@@ -63,10 +64,15 @@ static usb_display_command_t received_command;
 static usb_transfer_state_t transfer_state;
 static bool usb_controller_started;
 static bool usb_msp_failed;
+static bool pixel_transfer_aborted;
 static uint8_t command_packet[DISPLAY_COMMAND_SIZE];
 static uint8_t response_packet[DISPLAY_RESPONSE_SIZE];
 static uint8_t *frame_buffer;
 static ULONG frame_length;
+static uint8_t rectangle_chunk[DISPLAY_TRANSFER_CHUNK_SIZE];
+static uint32_t rectangle_payload_length;
+static uint32_t rectangle_payload_offset;
+static uint32_t rectangle_stride_bytes;
 
 /* USB 2.0 high-speed device: one vendor interface and two bulk endpoints. */
 static UCHAR device_framework_high_speed[] = {
@@ -164,11 +170,31 @@ static void reset_transfer_state(void)
 {
   frame_buffer = NULL;
   frame_length = 0U;
+  rectangle_payload_length = 0U;
+  rectangle_payload_offset = 0U;
+  rectangle_stride_bytes = 0U;
   transfer_state = USB_TRANSFER_RECEIVE;
+}
+
+static void abort_transfer_state(void)
+{
+  if ((transfer_state == USB_TRANSFER_RECEIVE_FRAME) ||
+      (transfer_state == USB_TRANSFER_RECEIVE_RECTANGLE))
+  {
+    pixel_transfer_aborted = true;
+  }
+  reset_transfer_state();
 }
 
 static void prepare_response(uint8_t command, uint8_t status)
 {
+  if (((transfer_state == USB_TRANSFER_RECEIVE_FRAME) ||
+       (transfer_state == USB_TRANSFER_RECEIVE_RECTANGLE)) &&
+      (status != DISPLAY_STATUS_OK))
+  {
+    pixel_transfer_aborted = true;
+  }
+
   for (uint32_t index = 0U; index < DISPLAY_RESPONSE_SIZE; ++index)
   {
     response_packet[index] = 0U;
@@ -180,6 +206,9 @@ static void prepare_response(uint8_t command, uint8_t status)
   response_packet[DISPLAY_RESPONSE_STATUS_OFFSET] = status;
   frame_buffer = NULL;
   frame_length = 0U;
+  rectangle_payload_length = 0U;
+  rectangle_payload_offset = 0U;
+  rectangle_stride_bytes = 0U;
   transfer_state = USB_TRANSFER_SEND_RESPONSE;
 }
 
@@ -197,6 +226,58 @@ static void parse_command(void)
       read_u16_le(&command_packet[DISPLAY_COMMAND_HEIGHT_OFFSET]);
 }
 
+static bool rectangle_is_valid(const usb_display_command_t *command)
+{
+  return (command->width != 0U) &&
+         (command->height != 0U) &&
+         (command->x < DISPLAY_FRAME_WIDTH) &&
+         (command->y < DISPLAY_FRAME_HEIGHT) &&
+         (command->width <= (DISPLAY_FRAME_WIDTH - command->x)) &&
+         (command->height <= (DISPLAY_FRAME_HEIGHT - command->y));
+}
+
+/* Copy one packed USB chunk into its rows in the full framebuffer. */
+static bool copy_rectangle_chunk(uint32_t length)
+{
+  const uint32_t packed_row_bytes =
+      (uint32_t)received_command.width * DISPLAY_FRAME_BYTES_PER_PIXEL;
+  uint32_t source_offset = 0U;
+
+  while (source_offset < length)
+  {
+    const uint32_t packed_offset =
+        rectangle_payload_offset + source_offset;
+    const uint32_t row = packed_offset / packed_row_bytes;
+    const uint32_t column_byte = packed_offset % packed_row_bytes;
+    uint32_t copy_length = packed_row_bytes - column_byte;
+    uint32_t destination_offset;
+
+    if (row >= received_command.height)
+    {
+      return false;
+    }
+    if (copy_length > (length - source_offset))
+    {
+      copy_length = length - source_offset;
+    }
+
+    destination_offset =
+        ((uint32_t)received_command.y + row) * rectangle_stride_bytes +
+        ((uint32_t)received_command.x * DISPLAY_FRAME_BYTES_PER_PIXEL) +
+        column_byte;
+
+    for (uint32_t index = 0U; index < copy_length; ++index)
+    {
+      frame_buffer[destination_offset + index] =
+          rectangle_chunk[source_offset + index];
+    }
+    source_offset += copy_length;
+  }
+
+  rectangle_payload_offset += length;
+  return true;
+}
+
 static void dpump_activate(void *instance)
 {
   dpump_instance = (UX_SLAVE_CLASS_DPUMP *)instance;
@@ -207,7 +288,7 @@ static void dpump_deactivate(void *instance)
 {
   (void)instance;
   dpump_instance = UX_NULL;
-  reset_transfer_state();
+  abort_transfer_state();
 }
 
 /* USBX's data-pump class normally uses class code 0x99. This entry keeps its
@@ -286,7 +367,7 @@ static void update_usb_connection(void)
     (void)HAL_PCD_Stop(&hpcd_USB_OTG_HS);
     usb_controller_started = false;
     dpump_instance = UX_NULL;
-    reset_transfer_state();
+    abort_transfer_state();
   }
 }
 
@@ -409,6 +490,12 @@ void usb_display_task(void)
           prepare_response(received_command.command,
                            DISPLAY_STATUS_BAD_FRAME_LENGTH);
         }
+        else if ((received_command.command == DISPLAY_COMMAND_RECT_RGB565) &&
+                 !rectangle_is_valid(&received_command))
+        {
+          prepare_response(received_command.command,
+                           DISPLAY_STATUS_BAD_RECTANGLE);
+        }
         else
         {
           transfer_state = USB_TRANSFER_COMMAND_READY;
@@ -443,9 +530,42 @@ void usb_display_task(void)
       }
       else if (state == UX_STATE_EXIT)
       {
-        reset_transfer_state();
+        abort_transfer_state();
         break;
       }
+    }
+  }
+  /* Receive the rectangle's pixel data one chunk at a time. */
+  else if (transfer_state == USB_TRANSFER_RECEIVE_RECTANGLE)
+  {
+    const uint32_t remaining =
+        rectangle_payload_length - rectangle_payload_offset;
+
+    /* The final chunk may be smaller than the normal chunk size. */
+    const ULONG request_length =
+        (remaining > DISPLAY_TRANSFER_CHUNK_SIZE) ?
+        DISPLAY_TRANSFER_CHUNK_SIZE : (ULONG)remaining;
+
+    state = ux_device_class_dpump_read_run(dpump_instance,
+                                           rectangle_chunk,
+                                           request_length,
+                                           &actual_length);
+    if (state == UX_STATE_NEXT)
+    {
+      if ((actual_length != request_length) ||
+          !copy_rectangle_chunk((uint32_t)actual_length))
+      {
+        prepare_response(DISPLAY_COMMAND_RECT_RGB565,
+                         DISPLAY_STATUS_BAD_FRAME_LENGTH);
+      }
+      else if (rectangle_payload_offset == rectangle_payload_length)
+      {
+        transfer_state = USB_TRANSFER_FRAME_READY;
+      }
+    }
+    else if (state == UX_STATE_EXIT)
+    {
+      abort_transfer_state();
     }
   }
   else if (transfer_state == USB_TRANSFER_SEND_RESPONSE)
@@ -490,9 +610,39 @@ bool usb_display_frame_start(void *buffer, uint32_t length)
   return true;
 }
 
+bool usb_display_rectangle_start(void *buffer, uint32_t stride_bytes)
+{
+  if ((buffer == NULL) ||
+      (stride_bytes !=
+       (DISPLAY_FRAME_WIDTH * DISPLAY_FRAME_BYTES_PER_PIXEL)) ||
+      (received_command.command != DISPLAY_COMMAND_RECT_RGB565) ||
+      !rectangle_is_valid(&received_command) ||
+      (transfer_state != USB_TRANSFER_WAIT_FOR_APPLICATION))
+  {
+    return false;
+  }
+
+  frame_buffer = (uint8_t *)buffer;
+  rectangle_stride_bytes = stride_bytes;
+  rectangle_payload_length =
+      (uint32_t)received_command.width * received_command.height *
+      DISPLAY_FRAME_BYTES_PER_PIXEL;
+  rectangle_payload_offset = 0U;
+  transfer_state = USB_TRANSFER_RECEIVE_RECTANGLE;
+  return true;
+}
+
 bool usb_display_frame_ready(void)
 {
   return transfer_state == USB_TRANSFER_FRAME_READY;
+}
+
+bool usb_display_transfer_aborted(void)
+{
+  const bool aborted = pixel_transfer_aborted;
+
+  pixel_transfer_aborted = false;
+  return aborted;
 }
 
 void usb_display_command_complete(uint8_t status)

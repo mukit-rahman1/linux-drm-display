@@ -14,7 +14,7 @@ field-by-field descriptor explanations.
   computer to STM32. IN means STM32 to computer.
 
 - **Our protocol message:** A byte layout we invented for display commands and
-  responses. Examples: `SET_SCREEN_COLOR`, `FRAME_RGB565`, and `ACK1`.
+  responses. Examples: `SET_SCREEN_COLOR`, `RECT_RGB565`, and `ACK1`.
 
 - **Framebuffer data:** The actual RGB565 pixels. One 800 x 480 frame is
   768,000 bytes.
@@ -142,6 +142,8 @@ The IN descriptor has the same format, but its address is `0x81`:
       |                                                    |
       | For FRAME_RGB565 only:                             |
       |---- 768,000 RGB565 bytes through 0x01 OUT -------->|
+      | For RECT_RGB565 only:                              |
+      |---- width x height x 2 packed RGB565 bytes ------->|
       |                                                    | Fill back buffer
       |                                                    | Page-flip at vblank
       |                                                    |
@@ -314,6 +316,9 @@ Byte offsets:
 - `cmd = 3`: `FRAME_RGB565` uses width 800 and height 480. The 20-byte
   command is followed by 768,000 pixel bytes.
 
+- `cmd = 4`: `RECT_RGB565` uses X, Y, width, and height. The command is
+  followed by `width x height x 2` packed pixel bytes.
+
 The magic and version are checked first. They are not copied into
 usb_display_command_t because that struct holds only the validated display
 operation that main() needs.
@@ -341,6 +346,17 @@ Each RGB565 pixel is also sent low byte first.
 The 768,000-byte libusb transfer is NOT one low-level USB packet. The USB
 stacks and controllers split it into many packets of at most 512 bytes at
 high speed, or 64 bytes at full speed.
+
+### `RECT_RGB565` payload
+
+Only the selected rows are sent. They are packed without the rest of each
+800-pixel framebuffer row:
+
+```text
+width pixels x height rows x 2 bytes per RGB565 pixel
+
+rectangle row 0 -> rectangle row 1 -> ... -> final rectangle row
+```
 
 
 ## 8. Our 8-byte response message
@@ -379,15 +395,26 @@ page flip.
 ### `DRAW_RECTANGLE`
 
 ```text
-  20-byte command -> copy current image to back buffer
-                  -> draw requested rectangle
+  20-byte command -> draw requested rectangle in back buffer
                   -> page flip -> ACK
 ```
 
 ### `FRAME_RGB565`
 
 ```text
-  20-byte command -> receive 512-byte USBX chunks into back buffer
+  20-byte command -> receive USB packets into back buffer
                   -> continue until all 768,000 bytes arrive
                   -> page flip -> ACK
 ```
+
+### `RECT_RGB565`
+
+```text
+  20-byte command -> receive packed rectangle pixels in small chunks
+                  -> place each row in the back framebuffer
+                  -> page flip -> synchronize that rectangle -> ACK
+```
+
+After every page flip, the STM32 copies the changed area from the new front
+buffer into the new back buffer. Both buffers therefore start the next update
+with the same image.

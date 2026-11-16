@@ -78,7 +78,8 @@ INCLUDES := \
 
 CPU_FLAGS := -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb
 DEFINES := -DUSE_HAL_DRIVER -DSTM32U5G9xx -DUX_INCLUDE_USER_DEFINE_FILE
-CFLAGS := $(CPU_FLAGS) $(DEFINES) $(INCLUDES) -std=gnu11 -O0 -g3 \
+OPTIMIZATION ?= -O2
+CFLAGS := $(CPU_FLAGS) $(DEFINES) $(INCLUDES) -std=gnu11 $(OPTIMIZATION) -g3 \
   -ffunction-sections -fdata-sections -Wall -Wextra -MMD -MP
 ASFLAGS := $(CPU_FLAGS) $(DEFINES) -x assembler-with-cpp -g3 -MMD -MP
 LDFLAGS := $(CPU_FLAGS) \

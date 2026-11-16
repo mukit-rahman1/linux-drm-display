@@ -6,15 +6,26 @@ display for a Raspberry Pi:
 - USB device `cafe:4010`
 - one connected USB connector
 - one 800x480 display mode
-- one RGB565 primary plane
+- one primary plane supporting XRGB8888 and RGB565
 - GEM/shmem dumb buffers
 - one DRM simple display pipe
-- complete 768,000-byte USB frame updates
+- complete-frame updates plus damage-rectangle updates
 
-The DRM update callback copies the newest framebuffer into a pending buffer.
-A workqueue sends it to the STM32, waits for the page-flip acknowledgement,
-and then sends the next pending frame. USB traffic therefore does not block the
+The DRM update callback converts XRGB8888 to RGB565 when needed, compares the
+new pixels with the latest queued image, and narrows oversized compositor
+damage to the pixels that actually changed. It copies the newest framebuffer
+into a pending buffer and merges its damage into one rectangle. A workqueue sends either that
+rectangle or a complete frame, waits for the page-flip acknowledgement, and
+then sends the next pending update. USB traffic therefore does not block the
 DRM atomic-update callback.
+
+The primary plane exposes `FB_DAMAGE_CLIPS`, which lets a compositor report
+the pixels changed by an atomic update. If userspace supplies no damage, the
+DRM helper safely returns the complete plane instead.
+
+This driver must be used with firmware that supports protocol command 4,
+`RECT_RGB565`. Flash the updated STM32 firmware before loading this version of
+the module.
 
 ## How Linux discovers the display mode
 
@@ -49,7 +60,7 @@ The Raspberry Pi and STM32 each keep their own frame buffers. A completed Linux
 frame travels through them like this:
 
 ```text
-Application's RGB565 DRM framebuffer in Pi memory
+Application's XRGB8888 or RGB565 DRM framebuffer in Pi memory
                          |
                          v
 DRM calls our pipe enable or update function
@@ -58,16 +69,19 @@ DRM calls our pipe enable or update function
 DRM's shadow helper provides a CPU-accessible mapping
                          |
                          v
-CPU copies the complete image into pending_frame
+Convert XRGB8888 to RGB565 when needed
                          |
                          v
-Schedule frame_work and return from the DRM callback
+CPU copies the latest image into pending_frame
+                         |
+                         v
+Compare pixels, narrow the changed area, and schedule frame_work
                          |
                          v
 Worker swaps pending_frame and tx_frame
                          |
                          v
-CPU copies tx_frame into smaller usb_chunk pieces
+Send one packed rectangle, or a full frame for a large change
                          |
                          v
 Pi USB host controller sends the pieces over USB
@@ -83,8 +97,10 @@ STM32 LTDC scans its new front buffer into the LCD
 ```
 
 `pending_frame` holds the newest frame waiting to be sent. `tx_frame` remains
-stable while the worker sends it. If Linux produces another frame during that
-transfer, it replaces the contents of `pending_frame`.
+stable while the worker sends it. If Linux produces more changes during that
+transfer, they replace the pending pixels and merge into one bounding
+rectangle. Startup and changes covering at least half the display use the
+existing full-frame command.
 
 ## Where DMA fits
 
@@ -127,9 +143,9 @@ cd driver
 make
 ```
 
-The current implementation targets the Linux 6.12 DRM API used by Raspberry
-Pi OS. Building against the Pi itself is important because kernel module APIs
-are not stable between kernel releases.
+The source contains compatibility paths for the Linux 6.12 and 6.18 DRM APIs
+used by Raspberry Pi OS. Building against the Pi itself is important because
+kernel module APIs are not stable between kernel releases.
 
 ## Load and verify it
 

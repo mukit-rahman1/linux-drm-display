@@ -11,7 +11,8 @@
 #define UX_MAX_SLAVE_CLASS_DRIVER       1U
 #define UX_MAX_SLAVE_INTERFACES         1U
 #define UX_SLAVE_REQUEST_CONTROL_MAX_LENGTH 256U
-#define UX_SLAVE_REQUEST_DATA_MAX_LENGTH    512U
+/* Let the data-pump advance 32 high-speed packets per working transfer. */
+#define UX_SLAVE_REQUEST_DATA_MAX_LENGTH    16384U
 #define UX_PERIODIC_RATE                1000U
 
 /* The generic USBX port uses this small ThreadX-compatible interrupt hook. */

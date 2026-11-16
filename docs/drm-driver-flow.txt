@@ -350,7 +350,7 @@ stm32_usb_probe()
           |
           v
 The Pi now has another DRM card under /dev/dri/
-
+(see display-pipeline-diagrams.txt)
 
 5. Asking the driver about the display
 ======================================
@@ -390,6 +390,10 @@ stm32_usb_pipe_check()
           |
           v
 DRM atomic commit
+ “Rendering is finished. This framebuffer is now ready to be displayed.”
+          |
+          +-- FB_DAMAGE_CLIPS describes changed pixels when available
+          | “These rectangles inside the plane’s framebuffer changed.”
           |
           +-- First frame: stm32_usb_pipe_enable()
           |
@@ -399,7 +403,10 @@ DRM atomic commit
                    stm32_usb_queue_frame()
                             |
                             +-- Lock frame state
-                            +-- Copy all rows into pending_frame
+                            +-- Convert XRGB8888 to RGB565 if needed
+                            +-- Copy RGB565 rows into pending_frame
+                            +-- Compare pixels and narrow oversized damage
+                            +-- Merge the changed rectangle
                             +-- Set frame_pending = true
                             +-- Unlock frame state
                             +-- Schedule frame_work
@@ -423,24 +430,25 @@ Kernel workqueue later runs stm32_usb_frame_work()
           +-- Clear frame_pending
           |
           v
-stm32_usb_send_frame(tx_frame)
+stm32_usb_send_update(tx_frame, damage)
           |
-          +-- Build the 20-byte FRAME_RGB565 command
+          +-- Small change: build RECT_RGB565
+          +-- Large change: build FRAME_RGB565
           |
           +-- stm32_usb_bulk_out(command)
           |
-          +-- Send 768,000 pixel bytes in 16 KiB chunks
+          +-- Send packed rectangle pixels or the complete frame
           |      |
           |      +-- stm32_usb_bulk_out(chunk)
-          |      +-- Repeat until the complete frame is sent
+          |      +-- Repeat until the update is sent
           |
           +-- stm32_usb_bulk_in(response)
           |
           +-- Check ACK1, command number, and OK status
           |
           v
-If another frame became pending while USB was busy, send that newest frame.
-Otherwise, the worker returns.
+If more changes became pending while USB was busy, merge their bounding
+rectangle and send the newest pixels. Otherwise, the worker returns.
 
 
 8. What the nested USB call means

@@ -6,6 +6,8 @@
 #include "display_protocol.h"
 #include "usb_display.h"
 
+// Test application to send usb cmds (from any laptop) to stm32u5g9j-dk2
+
 /*
 Setup
 Define a macro that converts 8-bit red, green, and blue values to RGB565
@@ -22,7 +24,7 @@ Initialize the USB-C device port and vendor-specific bulk endpoints
 
 MAIN LOOP:
   Poll the bare-metal USBX state machines
-  Receive SET_SCREEN_COLOR, DRAW_RECTANGLE, or FRAME_RGB565 commands from the USB bulk OUT endpoint (paints in background and such)
+  Receive drawing, full-frame, or rectangle-pixel commands from USB bulk OUT
   Draw the requested change into the back buffer
   Switch framebuffers during vertical blanking
     swapping done in HAL_LTDC_ReloadEventCallback())
@@ -78,6 +80,9 @@ static void wait_for_page_flip(void);
 static uint8_t apply_usb_command(const usb_display_command_t *command);
 static void fill_rect(uint16_t *target, uint32_t x, uint32_t y,
                       uint32_t width, uint32_t height, uint16_t color);
+static void copy_rect(uint16_t *target, const uint16_t *source,
+                      uint32_t x, uint32_t y,
+                      uint32_t width, uint32_t height);
 static void put_pixel(uint16_t *target, uint32_t x, uint32_t y,
                       uint16_t color);
 static void draw_text(uint16_t *target, uint32_t x, uint32_t y,
@@ -87,6 +92,8 @@ static void error_handler(void);
 
 int main(void)
 {
+  usb_display_command_t active_command = {0};
+
   /*
   HAL Init sets up common STM32 HAL features and the 1ms SysTick.
 
@@ -117,6 +124,8 @@ int main(void)
 
   /* LTDC will display this complete first frame as soon as it starts. */
   render_animation_frame(framebuffer_front, 0U);
+  copy_rect(framebuffer_back, framebuffer_front, 0U, 0U,
+            DISPLAY_WIDTH, DISPLAY_HEIGHT);
 
   if (BSP_LCD_InitEx(0U, LCD_ORIENTATION_LANDSCAPE,
                      LCD_PIXEL_FORMAT_RGB565,
@@ -156,24 +165,37 @@ int main(void)
 
   while (1)
   {
-    usb_display_command_t command;
-
     /* Run USBX so it can receive new USB data. */
     usb_display_task();
 
-    /* Take one complete command when it is ready. */
-    if (usb_display_command_take(&command))
+    /* Discard any partial USB update by restoring the hidden buffer. */
+    if (usb_display_transfer_aborted())
     {
-      if (command.command == DISPLAY_COMMAND_FRAME_RGB565)
+      copy_rect(back_buffer, front_buffer, 0U, 0U,
+                DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    }
+
+    /* Take one complete command when it is ready. */
+    if (usb_display_command_take(&active_command))
+    {
+      if (active_command.command == DISPLAY_COMMAND_FRAME_RGB565)
       {
         if (!usb_display_frame_start(back_buffer, FRAMEBUFFER_BYTES))
         {
           usb_display_command_complete(DISPLAY_STATUS_BAD_FRAME_LENGTH);
         }
       }
+      else if (active_command.command == DISPLAY_COMMAND_RECT_RGB565)
+      {
+        if (!usb_display_rectangle_start(back_buffer,
+                                         DISPLAY_WIDTH * sizeof(uint16_t)))
+        {
+          usb_display_command_complete(DISPLAY_STATUS_BAD_FRAME_LENGTH);
+        }
+      }
       else
       {
-        usb_display_command_complete(apply_usb_command(&command));
+        usb_display_command_complete(apply_usb_command(&active_command));
       }
     }
 
@@ -181,6 +203,18 @@ int main(void)
     {
       queue_page_flip();
       wait_for_page_flip();
+
+      if (active_command.command == DISPLAY_COMMAND_RECT_RGB565)
+      {
+        copy_rect(back_buffer, front_buffer,
+                  active_command.x, active_command.y,
+                  active_command.width, active_command.height);
+      }
+      else
+      {
+        copy_rect(back_buffer, front_buffer, 0U, 0U,
+                  DISPLAY_WIDTH, DISPLAY_HEIGHT);
+      }
       usb_display_command_complete(DISPLAY_STATUS_OK);
     }
 
@@ -303,12 +337,6 @@ static uint8_t apply_usb_command(const usb_display_command_t *command)
       return DISPLAY_STATUS_BAD_RECTANGLE;
     }
 
-    /* Preserve the current image, then change only the requested rectangle. */
-    for (uint32_t pixel = 0U; pixel < FRAMEBUFFER_PIXELS; ++pixel)
-    {
-      back_buffer[pixel] = front_buffer[pixel];
-    }
-
     fill_rect(back_buffer, command->x, command->y,
               command->width, command->height, color);
   }
@@ -319,6 +347,17 @@ static uint8_t apply_usb_command(const usb_display_command_t *command)
 
   queue_page_flip();
   wait_for_page_flip();
+
+  if (command->command == DISPLAY_COMMAND_DRAW_RECTANGLE)
+  {
+    copy_rect(back_buffer, front_buffer, command->x, command->y,
+              command->width, command->height);
+  }
+  else
+  {
+    copy_rect(back_buffer, front_buffer, 0U, 0U,
+              DISPLAY_WIDTH, DISPLAY_HEIGHT);
+  }
   return DISPLAY_STATUS_OK;
 }
 
@@ -339,6 +378,21 @@ static void fill_rect(uint16_t *target, uint32_t x, uint32_t y,
     for (uint32_t column = x; column < (x + width); ++column)
     {
       put_pixel(target, column, row, color);
+    }
+  }
+}
+
+/* Keep the same changed pixels in both buffers after a page flip. */
+static void copy_rect(uint16_t *target, const uint16_t *source,
+                      uint32_t x, uint32_t y,
+                      uint32_t width, uint32_t height)
+{
+  for (uint32_t row = y; row < (y + height); ++row)
+  {
+    for (uint32_t column = x; column < (x + width); ++column)
+    {
+      target[(row * DISPLAY_WIDTH) + column] =
+          source[(row * DISPLAY_WIDTH) + column];
     }
   }
 }

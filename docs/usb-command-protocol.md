@@ -166,12 +166,19 @@ Commands:
 - `1`: `SET_SCREEN_COLOR(red, green, blue)`
 - `2`: `DRAW_RECTANGLE(x, y, width, height, red, green, blue)`
 - `3`: `FRAME_RGB565`, followed by exactly 768,000 payload bytes
+- `4`: `RECT_RGB565`, followed by packed RGB565 rectangle pixels
 
 For `FRAME_RGB565`, width must be 800 and height must be 480. The payload is
 one row-major RGB565 framebuffer. Each 16-bit pixel is sent least-significant
-byte first. USBX receives it in 512-byte chunks and copies each chunk into the
-back framebuffer. The STM32 page-flips at vertical blanking and then returns a
-response.
+byte first. The USB hardware receives packets of at most 512 bytes at high
+speed while USBX assembles the transfer in the back framebuffer. The STM32
+page-flips at vertical blanking and then returns a response.
+
+For `RECT_RGB565`, X, Y, width, and height select one valid rectangle inside
+the 800x480 display. Its payload contains exactly `width * height * 2` bytes.
+The rows are packed together without the unused pixels from the full-frame
+stride. The STM32 writes those rows into the back buffer, page-flips, copies
+the same rectangle into the other buffer, and then returns a response.
 
 ## Response packet
 
@@ -192,6 +199,8 @@ Statuses:
 - `3`: rectangle is outside the 800x480 framebuffer
 - `4`: frame dimensions or payload length are incorrect
 
-Only one command or frame is handled at a time. A disconnect discards any
-incomplete frame. This learning protocol intentionally has no CRCs, sequence
-numbers, compression, rectangle streams, or frame queue.
+Only one update is handled at a time. A disconnect discards an incomplete
+update and restores the hidden back buffer from the visible front buffer.
+Each update sends either one full frame or one rectangle, followed by an
+acknowledgement. There are no application-level CRCs, sequence numbers,
+compression, multi-rectangle streams, or multiple queued frames.

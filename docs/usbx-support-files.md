@@ -25,7 +25,7 @@ size USBX code before the program runs.
 | `UX_MAX_SLAVE_CLASS_DRIVER = 1` | Allow one USB class driver: our data-pump class. |
 | `UX_MAX_SLAVE_INTERFACES = 1` | Allow one interface: interface 0. |
 | `UX_SLAVE_REQUEST_CONTROL_MAX_LENGTH = 256` | Use up to 256 bytes for control requests such as descriptor transfers. |
-| `UX_SLAVE_REQUEST_DATA_MAX_LENGTH = 512` | Use 512-byte endpoint working buffers/chunks. This does not limit the complete 768,000-byte frame. |
+| `UX_SLAVE_REQUEST_DATA_MAX_LENGTH = 16384` | Let each USBX data-pump working transfer contain up to 16 KiB. At high speed, that groups 32 physical 512-byte USB packets. |
 | `UX_PERIODIC_RATE = 1000` | USBX timing uses 1,000 timing units per second. |
 
 The `tx_interrupt_control()` function is `static inline`, so its complete body

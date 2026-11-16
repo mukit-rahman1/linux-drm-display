@@ -28,8 +28,14 @@ bool usb_display_command_take(usb_display_command_t *command);
 /* Receive RGB565 chunks into the supplied back framebuffer. */
 bool usb_display_frame_start(void *buffer, uint32_t length);
 
-/* Report that all bytes for the current RGB565 frame have arrived. */
+/* Receive a packed RGB565 rectangle into the supplied back framebuffer. */
+bool usb_display_rectangle_start(void *buffer, uint32_t stride_bytes);
+
+/* Report that all bytes for the current RGB565 update have arrived. */
 bool usb_display_frame_ready(void);
+
+/* Report and clear a partial pixel transfer that must be discarded. */
+bool usb_display_transfer_aborted(void);
 
 /* Queue the response sent after main() finishes handling the command. */
 void usb_display_command_complete(uint8_t status);

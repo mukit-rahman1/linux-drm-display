@@ -6,6 +6,7 @@ framebuffers. A computer can send commands and complete frames over USB:
 - fill the screen with one color
 - draw a colored rectangle
 - replace the complete 800x480 RGB565 frame
+- replace one rectangle with packed RGB565 pixels
 
 Each completed change is shown with a tear-free LTDC page flip during vertical
 blanking.
@@ -72,11 +73,13 @@ cd ../../host/usb-command
 make
 ./usb-display-control color 0 40 120
 ./usb-display-control rect 100 80 240 120 255 80 20
+./usb-display-control damage 100 80 240 120 20 180 255
 ./usb-display-control animate 180
 ```
 
 The first command fills the display. The second draws a rectangle on the
-current image. The third repeatedly sends complete 768,000-byte frames. See
+current image. The third sends actual RGB565 pixels for one rectangle. The
+fourth repeatedly sends complete 768,000-byte frames. See
 `docs/usb-command-protocol.md` for the packet layout.
 
 ## If STM32CubeU5 is somewhere else
